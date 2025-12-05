@@ -21,7 +21,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <string.h>
+#include <stdio.h>    // sprintf
+#include <stdlib.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -41,7 +43,12 @@
 
 /* Private variables ---------------------------------------------------------*/
 
+I2C_HandleTypeDef hi2c1;
+
 SPI_HandleTypeDef hspi1;
+
+UART_HandleTypeDef huart3;
+DMA_HandleTypeDef hdma_usart3_rx;
 
 /* USER CODE BEGIN PV */
 const uint8_t LETTER_A[8] = {
@@ -54,18 +61,38 @@ const uint8_t LETTER_A[8] = {
   0x42, // X    X
   0x00
 };
+
+#define PCF8591_ADDRESS (0x48 << 1)   // se A0–A2 = GND
+
+#define RX_BUFFER_SIZE 32
+
+uint8_t rx_buffer[RX_BUFFER_SIZE];
+uint8_t rx_byte;
+uint8_t rx_index = 0;
+
+// FLAGS para comandos
+volatile uint8_t comando_pendente = 0; // 0 = nenhum, 1 = AIN0, 2 = AIN1, 3 = AIN3, 4 = DAC
+volatile int valor_dac = 0;
+
+volatile uint8_t modo = 1; // Começa em Modo 1
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_SPI1_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_USART3_UART_Init(void);
 /* USER CODE BEGIN PFP */
-
+uint8_t PCF8591_ReadAnalog(uint8_t channel);
+void processa_comando(char *comando);
 void matrixInit(void);
 void max7219_write(uint8_t addr, uint8_t data);
 void MAX7219_TestPattern(void);
 void MAX7219_Clear(void);
+void MAX7219_ShowA(void);
+void PCF8591_WriteDAC(uint8_t value);
 
 
 /* USER CODE END PFP */
@@ -74,6 +101,7 @@ void MAX7219_Clear(void);
 /* USER CODE BEGIN 0 */
 #define MAX7219_CS_PORT   GPIOA      // ajuste se seu CS não for PA6
 #define MAX7219_CS_PIN    GPIO_PIN_6
+#define PCF8591_ADDRESS   0x90       // Endereço I2C do PCF8591 (0x48 << 1)
 
 
 /* USER CODE END 0 */
@@ -84,25 +112,74 @@ void MAX7219_Clear(void);
   */
 int main(void)
 {
-  HAL_Init();
-  SystemClock_Config();
-  MX_GPIO_Init();
-  
-  /* Garante que CS começa em HIGH */
-  HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_SET);
-  HAL_Delay(10);
-  
-  MX_SPI1_Init();
 
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_SPI1_Init();
+  MX_I2C1_Init();
+  MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
   matrixInit();
   MAX7219_ShowA();
+  
+  // Teste de comunicação serial
+  char msg[] = "NUCLEO-H753ZI inicializado!\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)msg, strlen(msg), 1000);
+  
+  // Teste de conexão I2C com PCF8591
+  char i2c_msg[60];
+  if (HAL_I2C_IsDeviceReady(&hi2c1, PCF8591_ADDRESS, 3, 1000) == HAL_OK)
+  {
+      sprintf(i2c_msg, "PCF8591 encontrado no endereco 0x%02X\r\n", PCF8591_ADDRESS >> 1);
+  }
+  else
+  {
+      sprintf(i2c_msg, "ERRO: PCF8591 NAO encontrado! Verifique SDA(PB9) e SCL(PB8)\r\n");
+  }
+  HAL_UART_Transmit(&huart3, (uint8_t*)i2c_msg, strlen(i2c_msg), 1000);
+  
+  // Inicia recepção por interrupção (1 byte por vez)
+  HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
   /* USER CODE END 2 */
 
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
   while (1)
   {
-    /* loop vazio */
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+
+	  uint8_t pot = PCF8591_ReadAnalog(3);
+	  uint8_t ldr = PCF8591_ReadAnalog(0);
+
+	 	char buf[40];
+	  	sprintf(buf, "POT=%d LDR=%d\r\n" "MODO=%d\r\n", pot, ldr, modo);
+	  	HAL_UART_Transmit(&huart3, (uint8_t*)buf, strlen(buf), 10);
+	  	HAL_Delay(300);
   }
+  /* USER CODE END 3 */
 }
 
 /**
@@ -160,6 +237,54 @@ void SystemClock_Config(void)
 }
 
 /**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.Timing = 0x10707DBC;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Analogue filter
+  */
+  if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Digital filter
+  */
+  if (HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
   * @brief SPI1 Initialization Function
   * @param None
   * @retval None
@@ -178,7 +303,7 @@ static void MX_SPI1_Init(void)
   hspi1.Instance = SPI1;
   hspi1.Init.Mode = SPI_MODE_MASTER;
   hspi1.Init.Direction = SPI_DIRECTION_1LINE;
-  hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
+  hspi1.Init.DataSize = SPI_DATASIZE_16BIT;
   hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
@@ -204,6 +329,72 @@ static void MX_SPI1_Init(void)
   /* USER CODE BEGIN SPI1_Init 2 */
 
   /* USER CODE END SPI1_Init 2 */
+
+}
+
+/**
+  * @brief USART3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART3_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART3_Init 0 */
+
+  /* USER CODE END USART3_Init 0 */
+
+  /* USER CODE BEGIN USART3_Init 1 */
+
+  /* USER CODE END USART3_Init 1 */
+  huart3.Instance = USART3;
+  huart3.Init.BaudRate = 115200;
+  huart3.Init.WordLength = UART_WORDLENGTH_8B;
+  huart3.Init.StopBits = UART_STOPBITS_1;
+  huart3.Init.Parity = UART_PARITY_NONE;
+  huart3.Init.Mode = UART_MODE_TX_RX;
+  huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart3.Init.OverSampling = UART_OVERSAMPLING_16;
+  huart3.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+  huart3.Init.ClockPrescaler = UART_PRESCALER_DIV1;
+  huart3.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+  if (HAL_UART_Init(&huart3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_SetTxFifoThreshold(&huart3, UART_TXFIFO_THRESHOLD_1_8) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_SetRxFifoThreshold(&huart3, UART_RXFIFO_THRESHOLD_1_8) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_DisableFifoMode(&huart3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART3_Init 2 */
+  // Habilita interrupção USART3
+  HAL_NVIC_SetPriority(USART3_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(USART3_IRQn);
+  /* USER CODE END USART3_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Stream1_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
 
 }
 
@@ -245,14 +436,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : STLINK_RX_Pin STLINK_TX_Pin */
-  GPIO_InitStruct.Pin = STLINK_RX_Pin|STLINK_TX_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF7_USART3;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
-
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
@@ -263,7 +446,7 @@ void loop_spi_test(void)
 {
     while (1)
     {
-        MAX7219_Write(0x0F, 0x01); // tenta forçar display test ON
+        max7219_write(0x0F, 0x01); // tenta forçar display test ON
         HAL_Delay(200);
     }
 }
@@ -271,10 +454,11 @@ void loop_spi_test(void)
 
 void max7219_write(uint8_t Addr, uint8_t data)
 {
-    uint8_t txData[2] = { Addr, data };
+    // Combina endereço e dados em um único valor de 16 bits
+    uint16_t txData = ((uint16_t)Addr << 8) | data;
 
     HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET);  // CS LOW
-    HAL_SPI_Transmit(&hspi1, txData, 2, 100);
+    HAL_SPI_Transmit(&hspi1, (uint8_t*)&txData, 1, 100);      // 1 palavra de 16 bits
     while (HAL_SPI_GetState(&hspi1) != HAL_SPI_STATE_READY);  // aguarda SPI terminar
     HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_SET);    // CS HIGH
     HAL_Delay(1);  // pequeno delay para MAX7219 processar
@@ -321,6 +505,65 @@ void MAX7219_ShowA(void)
         max7219_write(row + 1, LETTER_A[row]);
 }
 
+
+
+uint8_t PCF8591_ReadAnalog(uint8_t channel){
+    uint8_t config_byte = 0x40 | (channel & 0x03);  // 0x40 habilita DAC + seleciona canal
+    uint8_t analog_data[2];
+    HAL_StatusTypeDef status;
+
+    // Envia o byte de controle para selecionar o canal
+    status = HAL_I2C_Master_Transmit(&hi2c1, PCF8591_ADDRESS, &config_byte, 1, 1000);
+    if (status != HAL_OK)
+    {
+        return 0xFF;  // Erro na transmissão - retorna 255 para indicar erro
+    }
+    HAL_Delay(10);
+
+    // Lê 2 bytes: o primeiro é o valor anterior, o segundo é o valor atual
+    status = HAL_I2C_Master_Receive(&hi2c1, PCF8591_ADDRESS, analog_data, 2, 1000);
+    if (status != HAL_OK)
+    {
+        return 0xFE;  // Erro na recepção - retorna 254 para indicar erro
+    }
+    
+    return analog_data[1];  // Retorna o segundo byte (valor atual)
+}
+
+void PCF8591_WriteDAC(uint8_t value) {
+    uint8_t config_byte = 0x40; // Modo DAC
+    uint8_t tx_data[2] = {config_byte, value};
+    HAL_I2C_Master_Transmit(&hi2c1, PCF8591_ADDRESS, tx_data, 2, 1000);
+    HAL_Delay(10);
+}
+
+// Callback chamado quando um byte é recebido pela UART
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
+	if (rx_byte != '\n' && rx_byte != '\r' && rx_index < RX_BUFFER_SIZE - 1) {
+		rx_buffer[rx_index++] = rx_byte;
+	} else if (rx_index > 0) {
+		rx_buffer[rx_index] = '\0';
+		processa_comando((char*)rx_buffer);
+		rx_index = 0;
+	}
+	HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
+}
+
+void processa_comando(char* comando) {
+    if(strcmp(comando, "Read_AIN0") == 0) {
+        comando_pendente = 1;
+    } else if(strcmp(comando, "Read_AIN1") == 0) {
+        comando_pendente = 2;
+    } else if(strcmp(comando, "Read_AIN3") == 0) {
+        comando_pendente = 3;
+    } else if(strncmp(comando, "Set_DAC_", 8) == 0) {
+        valor_dac = atoi(&comando[8]);
+        comando_pendente = 4;    } else {
+        char buffer[50];
+        sprintf(buffer, "Comando inválido: %s\r\n", comando);
+        HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 10);
+    }
+}
 
 /* USER CODE END 4 */
 
