@@ -51,6 +51,62 @@ UART_HandleTypeDef huart3;
 DMA_HandleTypeDef hdma_usart3_rx;
 
 /* USER CODE BEGIN PV */
+// ==================== DEFINIÇÕES DE CARACTERES PARA MATRIZ 8x8 ====================
+const uint8_t LETTER_T[8] = {
+  0x7F, // XXXXXXX
+  0x08, //    X
+  0x08, //    X
+  0x08, //    X
+  0x08, //    X
+  0x08, //    X
+  0x08, //    X
+  0x00
+};
+
+const uint8_t LETTER_V[8] = {
+  0x41, // X     X
+  0x41, // X     X
+  0x22, //  X   X
+  0x22, //  X   X
+  0x14, //   X X
+  0x14, //   X X
+  0x08, //    X
+  0x00
+};
+
+const uint8_t LETTER_L[8] = {
+  0x40, // X
+  0x40, // X
+  0x40, // X
+  0x40, // X
+  0x40, // X
+  0x40, // X
+  0x7F, // XXXXXXX
+  0x00
+};
+
+const uint8_t SYMBOL_PLUS[8] = {
+  0x00, //
+  0x08, //    X
+  0x08, //    X
+  0x3E, //  XXXXX
+  0x08, //    X
+  0x08, //    X
+  0x00, //
+  0x00
+};
+
+const uint8_t SYMBOL_MINUS[8] = {
+  0x00, //
+  0x00, //
+  0x00, //
+  0x3E, //  XXXXX
+  0x00, //
+  0x00, //
+  0x00, //
+  0x00
+};
+
 const uint8_t LETTER_A[8] = {
   0x18, //   XX
   0x24, //  X  X
@@ -62,17 +118,38 @@ const uint8_t LETTER_A[8] = {
   0x00
 };
 
+// ==================== DEFINIÇÕES ====================
 #define PCF8591_ADDRESS (0x48 << 1)   // se A0–A2 = GND
-
 #define RX_BUFFER_SIZE 32
+#define DISPLAY_INTERVAL 500  // Intervalo de alternância em ms
 
+// ==================== BUFFERS E VARIÁVEIS ====================
 uint8_t rx_buffer[RX_BUFFER_SIZE];
 uint8_t rx_byte;
 uint8_t rx_index = 0;
 
-// FLAGS para comandos
+// FLAGS para comandos UART (Read_AIN0, Read_AIN1, Read_AIN3, Set_DAC)
 volatile uint8_t comando_pendente = 0; // 0 = nenhum, 1 = AIN0, 2 = AIN1, 3 = AIN3, 4 = DAC
 volatile int valor_dac = 0;
+
+// ==================== MODO DE EXIBIÇÃO NA MATRIZ ====================
+// modo_display: 0 = idle, 1 = Temp, 2 = Volt, 3 = LDR
+volatile uint8_t modo_display = 0;
+volatile uint8_t ultimo_valor_sensor = 0;
+volatile uint8_t display_toggle = 0;  // 0 = mostra letra, 1 = mostra sinal
+volatile uint32_t ultimo_toggle_time = 0;
+
+// Variáveis para I2C não-bloqueante
+volatile uint8_t i2c_busy = 0;
+volatile uint8_t i2c_read_channel = 0;
+volatile uint8_t i2c_rx_buffer[2];
+volatile uint8_t i2c_tx_buffer[2];
+volatile uint8_t i2c_read_complete = 0;
+volatile uint8_t i2c_last_value = 0;
+
+// Variáveis para SPI não-bloqueante
+volatile uint8_t spi_busy = 0;
+volatile uint16_t spi_tx_data = 0;
 
 volatile uint8_t modo = 1; // Começa em Modo 1
 /* USER CODE END PV */
@@ -89,11 +166,16 @@ uint8_t PCF8591_ReadAnalog(uint8_t channel);
 void processa_comando(char *comando);
 void matrixInit(void);
 void max7219_write(uint8_t addr, uint8_t data);
+void max7219_write_IT(uint8_t addr, uint8_t data);
 void MAX7219_TestPattern(void);
 void MAX7219_Clear(void);
 void MAX7219_ShowA(void);
+void MAX7219_ShowLetter(const uint8_t* letter);
 void PCF8591_WriteDAC(uint8_t value);
-
+void PCF8591_WriteDAC_IT(uint8_t value);
+void PCF8591_StartRead_IT(uint8_t channel);
+void Process_Display_Mode(void);
+void UART_SendString(char* str);
 
 /* USER CODE END PFP */
 
@@ -141,26 +223,53 @@ int main(void)
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
   matrixInit();
-  MAX7219_ShowA();
+  MAX7219_Clear();
   
-  // Teste de comunicação serial
-  char msg[] = "NUCLEO-H753ZI inicializado!\r\n";
+  // Mensagem de inicialização
+  char msg[] = "\r\n========================================\r\n";
   HAL_UART_Transmit(&huart3, (uint8_t*)msg, strlen(msg), 1000);
+  char msg2[] = "  NUCLEO-H753ZI - Sistema de Sensores\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)msg2, strlen(msg2), 1000);
+  char msg3[] = "========================================\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)msg3, strlen(msg3), 1000);
   
   // Teste de conexão I2C com PCF8591
-  char i2c_msg[60];
+  char i2c_msg[80];
   if (HAL_I2C_IsDeviceReady(&hi2c1, PCF8591_ADDRESS, 3, 1000) == HAL_OK)
   {
-      sprintf(i2c_msg, "PCF8591 encontrado no endereco 0x%02X\r\n", PCF8591_ADDRESS >> 1);
+      sprintf(i2c_msg, "[OK] PCF8591 encontrado no endereco 0x%02X\r\n", PCF8591_ADDRESS >> 1);
   }
   else
   {
-      sprintf(i2c_msg, "ERRO: PCF8591 NAO encontrado! Verifique SDA(PB9) e SCL(PB8)\r\n");
+      sprintf(i2c_msg, "[ERRO] PCF8591 NAO encontrado! Verifique SDA(PB9) e SCL(PB8)\r\n");
   }
   HAL_UART_Transmit(&huart3, (uint8_t*)i2c_msg, strlen(i2c_msg), 1000);
   
+  // Lista de comandos disponíveis
+  char help_msg[] = "\r\nComandos disponiveis:\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help_msg, strlen(help_msg), 1000);
+  char help1[] = "  Temp        - Ler temperatura (AIN1)\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help1, strlen(help1), 1000);
+  char help2[] = "  Volt        - Ler tensao/potenciometro (AIN3)\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help2, strlen(help2), 1000);
+  char help3[] = "  LDR         - Ler luminosidade (AIN0)\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help3, strlen(help3), 1000);
+  char help4[] = "  Read_AIN0   - Ler canal analogico 0\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help4, strlen(help4), 1000);
+  char help5[] = "  Read_AIN1   - Ler canal analogico 1\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help5, strlen(help5), 1000);
+  char help6[] = "  Read_AIN3   - Ler canal analogico 3\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help6, strlen(help6), 1000);
+  char help7[] = "  Set_DAC_XXX - Definir DAC (0-255)\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help7, strlen(help7), 1000);
+  char help8[] = "========================================\r\n\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t*)help8, strlen(help8), 1000);
+  
   // Inicia recepção por interrupção (1 byte por vez)
   HAL_UART_Receive_IT(&huart3, &rx_byte, 1);
+  
+  // Inicializa tempo de toggle
+  ultimo_toggle_time = HAL_GetTick();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -170,14 +279,114 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-
-	  uint8_t pot = PCF8591_ReadAnalog(3);
-	  uint8_t ldr = PCF8591_ReadAnalog(0);
-
-	 	char buf[40];
-	  	sprintf(buf, "POT=%d LDR=%d\r\n" "MODO=%d\r\n", pot, ldr, modo);
-	  	HAL_UART_Transmit(&huart3, (uint8_t*)buf, strlen(buf), 10);
-	  	HAL_Delay(300);
+	  // ==================== PROCESSA COMANDOS PENDENTES ====================
+	  if (comando_pendente != 0)
+	  {
+		  char buffer[80];
+		  uint8_t valor;
+		  
+		  switch(comando_pendente)
+		  {
+			  case 1: // Read_AIN0 (LDR)
+				  valor = PCF8591_ReadAnalog(0);
+				  sprintf(buffer, "[AIN0] LDR/Luminosidade = %d (%.1f%%)\r\n", valor, (valor/255.0)*100);
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  break;
+				  
+			  case 2: // Read_AIN1 (Temperatura)
+				  valor = PCF8591_ReadAnalog(1);
+				  sprintf(buffer, "[AIN1] Temperatura = %d (%.1f%%)\r\n", valor, (valor/255.0)*100);
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  break;
+				  
+			  case 3: // Read_AIN3 (Potenciômetro/Tensão)
+				  valor = PCF8591_ReadAnalog(3);
+				  sprintf(buffer, "[AIN3] Potenciometro/Tensao = %d (%.2fV)\r\n", valor, (valor/255.0)*3.3);
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  break;
+				  
+			  case 4: // Set_DAC
+				  if (valor_dac >= 0 && valor_dac <= 255)
+				  {
+					  PCF8591_WriteDAC((uint8_t)valor_dac);
+					  sprintf(buffer, "[DAC] Valor definido = %d (%.2fV)\r\n", valor_dac, (valor_dac/255.0)*3.3);
+				  }
+				  else
+				  {
+					  sprintf(buffer, "[ERRO] Valor DAC invalido! Use 0-255\r\n");
+				  }
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  break;
+				  
+			  case 5: // Temp - Leitura de temperatura com exibição na matriz
+				  valor = PCF8591_ReadAnalog(1);
+				  ultimo_valor_sensor = valor;
+				  modo_display = 1;
+				  display_toggle = 0;
+				  ultimo_toggle_time = HAL_GetTick();
+				  sprintf(buffer, "[TEMP] Temperatura = %d -> Matriz: T%c\r\n", valor, (valor >= 128) ? '+' : '-');
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  MAX7219_ShowLetter(LETTER_T);
+				  break;
+				  
+			  case 6: // Volt - Leitura de tensão com exibição na matriz
+				  valor = PCF8591_ReadAnalog(3);
+				  ultimo_valor_sensor = valor;
+				  modo_display = 2;
+				  display_toggle = 0;
+				  ultimo_toggle_time = HAL_GetTick();
+				  sprintf(buffer, "[VOLT] Tensao = %d (%.2fV) -> Matriz: V%c\r\n", valor, (valor/255.0)*3.3, (valor >= 128) ? '+' : '-');
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  MAX7219_ShowLetter(LETTER_V);
+				  break;
+				  
+			  case 7: // LDR - Leitura de luminosidade com exibição na matriz
+				  valor = PCF8591_ReadAnalog(0);
+				  ultimo_valor_sensor = valor;
+				  modo_display = 3;
+				  display_toggle = 0;
+				  ultimo_toggle_time = HAL_GetTick();
+				  sprintf(buffer, "[LDR] Luminosidade = %d -> Matriz: L%c\r\n", valor, (valor >= 128) ? '+' : '-');
+				  HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
+				  MAX7219_ShowLetter(LETTER_L);
+				  break;
+		  }
+		  comando_pendente = 0;
+	  }
+	  
+	  // ==================== ALTERNA EXIBIÇÃO NA MATRIZ (500ms) ====================
+	  if (modo_display != 0)
+	  {
+		  uint32_t current_time = HAL_GetTick();
+		  if ((current_time - ultimo_toggle_time) >= DISPLAY_INTERVAL)
+		  {
+			  ultimo_toggle_time = current_time;
+			  display_toggle = !display_toggle;
+			  
+			  if (display_toggle)
+			  {
+				  // Mostra o sinal (+ ou -)
+				  if (ultimo_valor_sensor >= 128)
+				  {
+					  MAX7219_ShowLetter(SYMBOL_PLUS);
+				  }
+				  else
+				  {
+					  MAX7219_ShowLetter(SYMBOL_MINUS);
+				  }
+			  }
+			  else
+			  {
+				  // Mostra a letra correspondente ao modo
+				  switch(modo_display)
+				  {
+					  case 1: MAX7219_ShowLetter(LETTER_T); break;
+					  case 2: MAX7219_ShowLetter(LETTER_V); break;
+					  case 3: MAX7219_ShowLetter(LETTER_L); break;
+				  }
+			  }
+		  }
+	  }
   }
   /* USER CODE END 3 */
 }
@@ -505,6 +714,19 @@ void MAX7219_ShowA(void)
         max7219_write(row + 1, LETTER_A[row]);
 }
 
+// Função genérica para mostrar qualquer caractere na matriz
+void MAX7219_ShowLetter(const uint8_t* letter)
+{
+    for (uint8_t row = 0; row < 8; row++)
+        max7219_write(row + 1, letter[row]);
+}
+
+// Função para enviar string pela UART
+void UART_SendString(char* str)
+{
+    HAL_UART_Transmit(&huart3, (uint8_t*)str, strlen(str), 100);
+}
+
 
 
 uint8_t PCF8591_ReadAnalog(uint8_t channel){
@@ -537,6 +759,84 @@ void PCF8591_WriteDAC(uint8_t value) {
     HAL_Delay(10);
 }
 
+// ==================== FUNÇÕES COM INTERRUPÇÃO (NÃO-BLOQUEANTE) ====================
+
+// Função para escrita SPI por interrupção (não-bloqueante)
+void max7219_write_IT(uint8_t Addr, uint8_t data)
+{
+    // Aguarda se há transmissão em andamento
+    while(spi_busy);
+    
+    spi_busy = 1;
+    spi_tx_data = ((uint16_t)Addr << 8) | data;
+    
+    HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_RESET);
+    HAL_SPI_Transmit_IT(&hspi1, (uint8_t*)&spi_tx_data, 1);
+}
+
+// Callback de conclusão da transmissão SPI
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if(hspi->Instance == SPI1)
+    {
+        HAL_GPIO_WritePin(CS_GPIO_Port, CS_Pin, GPIO_PIN_SET);
+        spi_busy = 0;
+    }
+}
+
+// Função para iniciar leitura I2C por interrupção
+void PCF8591_StartRead_IT(uint8_t channel)
+{
+    if(i2c_busy) return;
+    
+    i2c_busy = 1;
+    i2c_read_channel = channel;
+    i2c_tx_buffer[0] = 0x40 | (channel & 0x03);
+    
+    HAL_I2C_Master_Transmit_IT(&hi2c1, PCF8591_ADDRESS, (uint8_t*)i2c_tx_buffer, 1);
+}
+
+// Função para escrita DAC por interrupção
+void PCF8591_WriteDAC_IT(uint8_t value)
+{
+    if(i2c_busy) return;
+    
+    i2c_busy = 1;
+    i2c_tx_buffer[0] = 0x40;
+    i2c_tx_buffer[1] = value;
+    
+    HAL_I2C_Master_Transmit_IT(&hi2c1, PCF8591_ADDRESS, (uint8_t*)i2c_tx_buffer, 2);
+}
+
+// Callback de conclusão da transmissão I2C
+void HAL_I2C_MasterTxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if(hi2c->Instance == I2C1)
+    {
+        // Se era uma operação de leitura, inicia a recepção
+        if(i2c_read_channel != 0xFF)
+        {
+            HAL_I2C_Master_Receive_IT(&hi2c1, PCF8591_ADDRESS, (uint8_t*)i2c_rx_buffer, 2);
+        }
+        else
+        {
+            i2c_busy = 0;
+        }
+    }
+}
+
+// Callback de conclusão da recepção I2C
+void HAL_I2C_MasterRxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if(hi2c->Instance == I2C1)
+    {
+        i2c_last_value = i2c_rx_buffer[1];
+        i2c_read_complete = 1;
+        i2c_read_channel = 0xFF;
+        i2c_busy = 0;
+    }
+}
+
 // Callback chamado quando um byte é recebido pela UART
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
 	if (rx_byte != '\n' && rx_byte != '\r' && rx_index < RX_BUFFER_SIZE - 1) {
@@ -550,6 +850,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
 }
 
 void processa_comando(char* comando) {
+    // Comandos para leitura direta dos canais analógicos
     if(strcmp(comando, "Read_AIN0") == 0) {
         comando_pendente = 1;
     } else if(strcmp(comando, "Read_AIN1") == 0) {
@@ -558,10 +859,33 @@ void processa_comando(char* comando) {
         comando_pendente = 3;
     } else if(strncmp(comando, "Set_DAC_", 8) == 0) {
         valor_dac = atoi(&comando[8]);
-        comando_pendente = 4;    } else {
-        char buffer[50];
-        sprintf(buffer, "Comando inválido: %s\r\n", comando);
-        HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 10);
+        comando_pendente = 4;
+    }
+    // Comandos para exibição na matriz de LEDs
+    else if(strcmp(comando, "Temp") == 0 || strcmp(comando, "temp") == 0 || strcmp(comando, "TEMP") == 0) {
+        comando_pendente = 5;  // Temperatura - AIN1
+    } else if(strcmp(comando, "Volt") == 0 || strcmp(comando, "volt") == 0 || strcmp(comando, "VOLT") == 0) {
+        comando_pendente = 6;  // Tensão - AIN3 (potenciômetro)
+    } else if(strcmp(comando, "LDR") == 0 || strcmp(comando, "ldr") == 0 || strcmp(comando, "Ldr") == 0) {
+        comando_pendente = 7;  // Luminosidade - AIN0
+    }
+    // Comando de ajuda
+    else if(strcmp(comando, "help") == 0 || strcmp(comando, "Help") == 0 || strcmp(comando, "HELP") == 0) {
+        char help[] = "\r\nComandos disponiveis:\r\n"
+                      "  Temp        - Temperatura (matriz: T+/-)\r\n"
+                      "  Volt        - Tensao (matriz: V+/-)\r\n"
+                      "  LDR         - Luminosidade (matriz: L+/-)\r\n"
+                      "  Read_AIN0   - Ler canal 0\r\n"
+                      "  Read_AIN1   - Ler canal 1\r\n"
+                      "  Read_AIN3   - Ler canal 3\r\n"
+                      "  Set_DAC_XXX - Definir DAC (0-255)\r\n\r\n";
+        HAL_UART_Transmit(&huart3, (uint8_t*)help, strlen(help), 500);
+    }
+    // Comando inválido
+    else {
+        char buffer[60];
+        sprintf(buffer, "[ERRO] Comando invalido: '%s'. Digite 'help'\r\n", comando);
+        HAL_UART_Transmit(&huart3, (uint8_t*)buffer, strlen(buffer), 100);
     }
 }
 
