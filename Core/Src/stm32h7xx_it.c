@@ -261,4 +261,12 @@ void USART3_IRQHandler(void)
   HAL_UART_IRQHandler(&huart3);
 }
 
+/**
+  * @brief This function handles EXTI line[15:10] interrupts (Botão Azul PC13).
+  */
+void EXTI15_10_IRQHandler(void)
+{
+  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_13);
+}
+
 /* USER CODE END 1 */
