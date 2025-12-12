@@ -351,4 +351,58 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* huart)
 
 /* USER CODE BEGIN 1 */
 
+/**
+  * @brief TIM_Base MSP Initialization
+  * @param htim_base: TIM_Base handle pointer
+  * @retval None
+  */
+void HAL_TIM_Base_MspInit(TIM_HandleTypeDef* htim_base)
+{
+  if(htim_base->Instance==TIM1)
+  {
+    /* Peripheral clock enable */
+    __HAL_RCC_TIM1_CLK_ENABLE();
+  }
+}
+
+/**
+  * @brief TIM_Base MSP De-Initialization
+  * @param htim_base: TIM_Base handle pointer
+  * @retval None
+  */
+void HAL_TIM_Base_MspDeInit(TIM_HandleTypeDef* htim_base)
+{
+  if(htim_base->Instance==TIM1)
+  {
+    __HAL_RCC_TIM1_CLK_DISABLE();
+  }
+}
+
+/**
+  * @brief TIM_PWM MSP Post-Initialization
+  * @param htim: TIM handle pointer
+  * @retval None
+  */
+void HAL_TIM_MspPostInit(TIM_HandleTypeDef* htim)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  
+  if(htim->Instance==TIM1)
+  {
+    __HAL_RCC_GPIOE_CLK_ENABLE();
+    
+    /**TIM1 GPIO Configuration
+    PE9     ------> TIM1_CH1 (R)
+    PE11    ------> TIM1_CH2 (G)
+    PE13    ------> TIM1_CH3 (B)
+    */
+    GPIO_InitStruct.Pin = GPIO_PIN_9|GPIO_PIN_11|GPIO_PIN_13;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    GPIO_InitStruct.Alternate = GPIO_AF1_TIM1;
+    HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+  }
+}
+
 /* USER CODE END 1 */

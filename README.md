@@ -1,18 +1,36 @@
-# Comunicação SPI com Matriz de LEDs 8x8 & Sensores PCF8591
+# Projeto Integrado - NUCLEO-H753ZI
+
+## PCF8591 (ADC+DAC) + PWM RGB
 
 ## Descrição do Projeto
 
 Sistema embarcado utilizando a placa **NUCLEO-H753ZI** que implementa:
 
-- Interface **SPI** para controlar uma matriz de LEDs 8x8 (MAX7219)
-- Interface **I2C** para leitura de sensores do módulo **PCF8591**
+- Interface **I2C** para comunicação com módulo **PCF8591** (ADC 8-bit com 4 canais + DAC 8-bit)
+- **PWM RGB** para controle de intensidade de LED RGB (3 canais via TIM1)
+- **DAC do PCF8591** gerando sinal senoidal contínuo
+- **Botão Azul** para alternar entre modos de operação
+- Interface **SPI** para matriz de LEDs 8x8 (MAX7219)
 - Interface **USART3** para comunicação com PC via terminal serial
+
+## Modos de Operação
+
+O sistema possui 3 modos de operação, alternados pelo **Botão Azul (PC13)**:
+
+| Modo  | Nome      | Descrição                                                      |
+| ----- | --------- | -------------------------------------------------------------- |
+| **1** | MODE_RGB  | PWM RGB ativo (controlado pelo potenciômetro), DAC desativado  |
+| **2** | MODE_DAC  | DAC seno ativo no PCF8591 (amplitude pelo LDR), PWM desativado |
+| **3** | MODE_BOTH | PWM + DAC ativos simultaneamente                               |
 
 ## Hardware Utilizado
 
-- **NUCLEO-H753ZI** - Placa de desenvolvimento STM32
-- **PCF8591** - Conversor ADC/DAC I2C com 4 canais analógicos
+- **NUCLEO-H753ZI** - Placa de desenvolvimento STM32H753
+- **PCF8591** - Conversor ADC/DAC I2C com 4 canais analógicos + 1 saída DAC
 - **MAX7219** - Controlador de matriz de LEDs 8x8 via SPI
+- **Potenciômetro** - Conectado ao AIN0 do PCF8591
+- **LDR** - Conectado ao AIN1 do PCF8591
+- **LED RGB** (opcional) - Conectado aos pinos PWM PE9/PE11/PE13
 
 ## Conexões
 
@@ -31,9 +49,22 @@ Sistema embarcado utilizando a placa **NUCLEO-H753ZI** que implementa:
 | ------------- | ------- |
 | PA5 (SCK)     | CLK     |
 | PA7 (MOSI)    | DIN     |
-| PB14 (CS)     | CS      |
+| PB6 (CS)      | CS      |
 | 5V            | VCC     |
 | GND           | GND     |
+
+### PWM RGB (TIM1)
+
+| NUCLEO-H753ZI   | LED RGB      |
+| --------------- | ------------ |
+| PE9 (TIM1_CH1)  | R (Vermelho) |
+| PE11 (TIM1_CH2) | G (Verde)    |
+| PE13 (TIM1_CH3) | B (Azul)     |
+
+### DAC do PCF8591
+
+A saída DAC (AOUT) do PCF8591 está disponível no módulo. Conecte a um osciloscópio ou
+LED para visualizar o sinal senoidal gerado.
 
 ### USART3 (PC via USB)
 
@@ -41,118 +72,99 @@ Sistema embarcado utilizando a placa **NUCLEO-H753ZI** que implementa:
 - Baudrate: 115200 bps
 - 8 bits, sem paridade, 1 stop bit
 
-## Comandos Disponíveis
+### Botão Azul (EXTI)
 
-### Comandos para Matriz de LEDs
+| Pino | Função                     |
+| ---- | -------------------------- |
+| PC13 | Botão azul (alterna modos) |
 
-| Comando | Descrição                  | Canal ADC | Exibição na Matriz         |
-| ------- | -------------------------- | --------- | -------------------------- |
-| `Temp`  | Ler temperatura            | AIN1      | T e +/- alternando (500ms) |
-| `Volt`  | Ler tensão (potenciômetro) | AIN3      | V e +/- alternando (500ms) |
-| `LDR`   | Ler luminosidade           | AIN0      | L e +/- alternando (500ms) |
+## Funcionalidades Implementadas
 
-**Lógica de exibição:**
+### 1. Leitura PCF8591 (I2C)
 
-- Se valor < 128: exibe letra e `-` alternadamente
-- Se valor >= 128: exibe letra e `+` alternadamente
+- Leitura periódica (20ms) dos canais AIN0 (potenciômetro) e AIN1 (LDR)
+- Tratamento da primeira amostra inválida do PCF8591
+- Variáveis globais: `pcf_pot_raw` e `pcf_ldr_raw` (0-255)
 
-### Comandos de Leitura Direta
+### 2. PWM RGB (TIM1)
 
-| Comando     | Descrição                             |
-| ----------- | ------------------------------------- |
-| `Read_AIN0` | Ler canal analógico 0 (LDR)           |
-| `Read_AIN1` | Ler canal analógico 1 (Temperatura)   |
-| `Read_AIN3` | Ler canal analógico 3 (Potenciômetro) |
+- 3 canais PWM a 1kHz (TIM1_CH1/CH2/CH3)
+- Duty-cycle proporcional ao potenciômetro (0-100%)
+- Política: mesmo duty para R, G, B (branco com intensidade variável)
+- Função: `UpdatePwmFromPot(uint8_t pot)`
 
-### Comando de Escrita DAC
+### 3. DAC Seno (via PCF8591)
 
-| Comando       | Descrição                    |
-| ------------- | ---------------------------- |
-| `Set_DAC_XXX` | Definir valor do DAC (0-255) |
+- Geração de seno contínuo usando LUT de 256 pontos (8-bit)
+- Atualização por polling no loop principal (~2ms por amostra)
+- Amplitude controlada pelo LDR (0-255 → 0-127)
+- Funções: `BuildSineLut_8bit()`, `StartDacSine()`, `UpdateDacAmplitudeFromLdr()`
 
-**Exemplo:** `Set_DAC_128` define a saída DAC para ~1.65V
+### 4. Botão Azul (EXTI PC13)
 
-### Outros Comandos
+- Interrupção na borda de descida
+- Debounce de 200ms
+- Alterna entre os 3 modos de operação
 
-| Comando | Descrição                           |
-| ------- | ----------------------------------- |
-| `help`  | Exibe lista de comandos disponíveis |
+## Comandos UART Disponíveis
 
-## Canais do PCF8591
+| Comando             | Descrição                              |
+| ------------------- | -------------------------------------- |
+| `pot` / `Read_AIN0` | Lê potenciômetro (AIN0)                |
+| `ldr` / `Read_AIN1` | Lê LDR (AIN1)                          |
+| `Read_AIN3`         | Lê canal analógico 3                   |
+| `status`            | Mostra valores atuais (POT, LDR, MODE) |
+| `Set_DAC_XXX`       | Define DAC do PCF8591 (0-255)          |
+| `Temp` / `Volt`     | Comandos legados para matriz           |
+| `help`              | Lista de comandos                      |
 
-| Canal | Sensor | Descrição                         |
-| ----- | ------ | --------------------------------- |
-| AIN0  | LDR    | Sensor de luminosidade            |
-| AIN1  | NTC    | Sensor de temperatura             |
-| AIN2  | -      | Não utilizado                     |
-| AIN3  | POT    | Potenciômetro (divisor de tensão) |
-| AOUT  | DAC    | Saída analógica (0-3.3V)          |
+## Variáveis para Debug
 
-## Caracteres Exibidos na Matriz 8x8
+Para validar o funcionamento, observe estas variáveis no debugger:
 
-```
-Letra T:        Letra V:        Letra L:
-XXXXXXX         X     X         X
-   X            X     X         X
-   X             X   X          X
-   X             X   X          X
-   X              X X           X
-   X              X X           X
-   X               X            XXXXXXX
-
-Símbolo +:      Símbolo -:
-
-   X
-   X
- XXXXX           XXXXX
-   X
-   X
+```c
+volatile uint8_t pcf_pot_raw;      // Potenciômetro (0-255)
+volatile uint8_t pcf_ldr_raw;      // LDR (0-255)
+volatile app_mode_t g_mode;        // Modo atual (0, 1 ou 2)
+volatile uint8_t sine_active;      // 1 se seno ativo, 0 se parado
 ```
 
-## Características Técnicas
+## Estrutura de Arquivos Modificados
 
-- **Comunicação I2C:** Modo interrupção (não-bloqueante)
-- **Comunicação SPI:** Modo interrupção (não-bloqueante)
-- **Comunicação UART:** Recepção por interrupção
-- **Frequência de alternância:** 500ms para exibição na matriz
-
-## Como Usar
-
-1. Compile e grave o firmware na NUCLEO-H753ZI
-2. Conecte o hardware conforme as tabelas de conexão
-3. Abra um terminal serial (PuTTY, Tera Term, etc.)
-4. Configure: 115200 bps, 8N1
-5. Digite os comandos e pressione Enter
+```
+Core/
+├── Inc/
+│   ├── main.h              # Defines, enum app_mode_t, variáveis externas
+│   └── stm32h7xx_hal_conf.h # Módulos HAL habilitados (TIM)
+└── Src/
+    ├── main.c              # Lógica principal, init periféricos
+    ├── stm32h7xx_hal_msp.c # MSP init para TIM
+    └── stm32h7xx_it.c      # Handlers de interrupção (EXTI)
+```
 
 ## Exemplo de Sessão
 
 ```
 ========================================
-  NUCLEO-H753ZI - Sistema de Sensores
+  NUCLEO-H753ZI - Projeto Integrado
+  PCF8591 (ADC+DAC) + PWM RGB
 ========================================
 [OK] PCF8591 encontrado no endereco 0x48
 
-Comandos disponiveis:
-  Temp        - Ler temperatura (AIN1)
-  Volt        - Ler tensao/potenciometro (AIN3)
-  LDR         - Ler luminosidade (AIN0)
-  Read_AIN0   - Ler canal analogico 0
-  Read_AIN1   - Ler canal analogico 1
-  Read_AIN3   - Ler canal analogico 3
-  Set_DAC_XXX - Definir DAC (0-255)
+Modos de operacao (Botao Azul para alternar):
+  MODO 1 (RGB): PWM RGB controlado pelo potenciometro
+  MODO 2 (DAC): Seno no PCF8591 DAC, amplitude pelo LDR
+  MODO 3 (BOTH): PWM + DAC simultaneos
 ========================================
 
-> Temp
-[TEMP] Temperatura = 145 -> Matriz: T+
+> status
+[STATUS] POT=127 LDR=200 MODE=0 SINE=0
 
-> Volt
-[VOLT] Tensao = 64 (0.83V) -> Matriz: V-
+> (pressiona botão azul)
+[MODO] DAC - Seno ativo, PWM desativado
 
-> LDR
-[LDR] Luminosidade = 200 -> Matriz: L+
-
-> Set_DAC_128
-[DAC] Valor definido = 128 (1.65V)
+> status
+[STATUS] POT=127 LDR=200 MODE=1 SINE=1
 ```
 
 ## Autor

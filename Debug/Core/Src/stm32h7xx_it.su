@@ -12,3 +12,4 @@
 ../Core/Src/stm32h7xx_it.c:235:6:I2C1_ER_IRQHandler	8	static
 ../Core/Src/stm32h7xx_it.c:251:6:SPI1_IRQHandler	8	static
 ../Core/Src/stm32h7xx_it.c:259:6:USART3_IRQHandler	8	static
+../Core/Src/stm32h7xx_it.c:267:6:EXTI15_10_IRQHandler	8	static

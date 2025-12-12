@@ -74,6 +74,36 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 
+/* ==================== MODOS DE OPERAÇÃO ==================== */
+typedef enum {
+    MODE_RGB = 0,   // Modo 1: Controle PWM RGB ativo, DAC desativado
+    MODE_DAC = 1,   // Modo 2: DAC seno ativo, PWM desativado
+    MODE_BOTH = 2   // Modo 3: Ambos ativos (PWM + DAC)
+} app_mode_t;
+
+/* ==================== CONSTANTES DO PROJETO ==================== */
+#define SINE_LUT_SIZE       256     // Tamanho da LUT seno (256 pontos)
+#define PCF8591_DAC_MAX     255     // DAC 8-bit do PCF8591 (0-255)
+#define DAC_OFFSET          128     // Offset para centro do seno (metade do range 8-bit)
+#define AMP_MAX             127     // Amplitude máxima do seno (8-bit)
+
+#define PCF8591_I2C_ADDR    (0x48 << 1)  // Endereço I2C do PCF8591
+
+/* PWM Configuration - TIM1 usado para RGB (Canais 1, 2, 3) */
+#define PWM_PERIOD          999     // Período do PWM (0-999 = 1000 steps = 0-100%)
+
+/* Pinos PWM RGB:
+ * TIM1_CH1 (PE9)  - Vermelho (R)
+ * TIM1_CH2 (PE11) - Verde (G)
+ * TIM1_CH3 (PE13) - Azul (B)
+ */
+
+/* ==================== VARIÁVEIS GLOBAIS EXTERNAS ==================== */
+extern volatile app_mode_t g_mode;
+extern volatile uint8_t g_mode_changed;
+extern volatile uint8_t pcf_pot_raw;
+extern volatile uint8_t pcf_ldr_raw;
+
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus
